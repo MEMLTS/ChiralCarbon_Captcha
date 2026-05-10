@@ -48,6 +48,7 @@ func CalculateRenderRect(m *mol.Molecule, maxSize int) (Config, error) {
 	scale := math.Min(float64(maxSize)/rx, float64(maxSize)/ry)
 	fontSize := m.AverageBondLength() / 1.8 * scale
 	fontSize = math.Min(fontSize, float64(maxSize)/16.0)
+	fontSize = fitFontSize(m, scale, rx, ry, fontSize)
 	width := int(rx*scale) + 2*int(fontSize)
 	height := int(ry*scale) + 2*int(fontSize)
 	return Config{
@@ -59,6 +60,71 @@ func CalculateRenderRect(m *mol.Molecule, maxSize int) (Config, error) {
 		GridCountY:  3,
 		DrawGrid:    true,
 	}, nil
+}
+
+type labelBox struct {
+	atomIndex int
+	left      float64
+	top       float64
+	right     float64
+	bottom    float64
+}
+
+func fitFontSize(m *mol.Molecule, scale, rx, ry, fontSize float64) float64 {
+	for i := 0; i < 20; i++ {
+		cfg := Config{
+			Width:       int(rx*scale) + 2*int(fontSize),
+			Height:      int(ry*scale) + 2*int(fontSize),
+			FontSize:    fontSize,
+			ScaleFactor: scale,
+		}
+		if !hasLabelOverlap(labelBoxes(m, cfg), 2) {
+			return fontSize
+		}
+		fontSize *= 0.9
+	}
+	return fontSize
+}
+
+func hasLabelOverlap(boxes []labelBox, padding float64) bool {
+	for i := 0; i < len(boxes); i++ {
+		for j := i + 1; j < len(boxes); j++ {
+			if boxes[i].atomIndex == boxes[j].atomIndex {
+				continue
+			}
+			if boxes[i].left-padding < boxes[j].right &&
+				boxes[i].right+padding > boxes[j].left &&
+				boxes[i].top-padding < boxes[j].bottom &&
+				boxes[i].bottom+padding > boxes[j].top {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func labelBoxes(m *mol.Molecule, cfg Config) []labelBox {
+	boxes := make([]labelBox, 0, m.AtomCount())
+	for i := 0; i < m.AtomCount(); i++ {
+		atom := m.MustAtom(i + 1)
+		if atom.Element == "C" && atom.Charge == 0 && atom.Unpaired == 0 && atom.ShowFlag&mol.ShowFlagExplicit == 0 {
+			continue
+		}
+		x := cfg.TransformX(m, atom.X)
+		y := cfg.TransformY(m, atom.Y)
+		boxes = append(boxes, centeredLabelBox(i, x, y, textWidth(atom.Element, cfg.FontSize), textHeight(cfg.FontSize)))
+	}
+	return boxes
+}
+
+func centeredLabelBox(atomIndex int, cx, cy, width, height float64) labelBox {
+	return labelBox{
+		atomIndex: atomIndex,
+		left:      cx - width/2,
+		top:       cy - height/2,
+		right:     cx + width/2,
+		bottom:    cy + height/2,
+	}
 }
 
 func MoleculePNG(m *mol.Molecule, cfg Config) ([]byte, error) {
@@ -173,30 +239,30 @@ func drawMolecule(img *image.RGBA, m *mol.Molecule, cfg *Config) {
 			}
 		}
 	}
-	stroke := int(math.Max(1, math.Round(cfg.FontSize/12)))
+	lineWidth := int(math.Max(1, math.Round(cfg.FontSize/12)))
 	for i := 1; i <= m.BondCount(); i++ {
 		b := m.MustBond(i)
 		p1, p2 := m.MustAtom(b.From), m.MustAtom(b.To)
-		drawBond(img, cfg, cfg.TransformX(m, p1.X), cfg.TransformY(m, p1.Y), cfg.TransformX(m, p2.X), cfg.TransformY(m, p2.Y), b.Type, b.From-1, b.To-1, stroke, black)
+		drawBond(img, cfg, cfg.TransformX(m, p1.X), cfg.TransformY(m, p1.Y), cfg.TransformX(m, p2.X), cfg.TransformY(m, p2.Y), b.Type, b.From-1, b.To-1, lineWidth, black)
 	}
 }
 
-func drawBond(img *image.RGBA, cfg *Config, x1, y1, x2, y2 float64, typ, idx1, idx2, stroke int, c color.RGBA) {
+func drawBond(img *image.RGBA, cfg *Config, x1, y1, x2, y2 float64, typ, idx1, idx2, lineWidth int, c color.RGBA) {
 	rad := math.Atan2(y2-y1, x2-x1)
 	bx1, by1 := calcLinePointConfined(x1, y1, x2, y2, cfg.LabelLeft[idx1], cfg.LabelRight[idx1], cfg.LabelTop[idx1], cfg.LabelBottom[idx1])
 	bx2, by2 := calcLinePointConfined(x2, y2, x1, y1, cfg.LabelLeft[idx2], cfg.LabelRight[idx2], cfg.LabelTop[idx2], cfg.LabelBottom[idx2])
-	delta := cfg.FontSize / 6
+	delta := math.Max(cfg.FontSize/6, float64(lineWidth*2+2))
 	dx, dy := math.Sin(rad)*delta, math.Cos(rad)*delta
 	switch typ {
 	case 1:
-		drawLine(img, bx1, by1, bx2, by2, stroke, c)
+		drawLine(img, bx1, by1, bx2, by2, lineWidth, c)
 	case 2:
-		drawLine(img, bx1+dx/2, by1-dy/2, bx2+dx/2, by2-dy/2, stroke, c)
-		drawLine(img, bx1-dx/2, by1+dy/2, bx2-dx/2, by2+dy/2, stroke, c)
+		drawLine(img, bx1+dx/2, by1-dy/2, bx2+dx/2, by2-dy/2, lineWidth, c)
+		drawLine(img, bx1-dx/2, by1+dy/2, bx2-dx/2, by2+dy/2, lineWidth, c)
 	case 3:
-		drawLine(img, bx1, by1, bx2, by2, stroke, c)
-		drawLine(img, bx1+dx, by1-dy, bx2+dx, by2-dy, stroke, c)
-		drawLine(img, bx1-dx, by1+dy, bx2-dx, by2+dy, stroke, c)
+		drawLine(img, bx1, by1, bx2, by2, lineWidth, c)
+		drawLine(img, bx1+dx, by1-dy, bx2+dx, by2-dy, lineWidth, c)
+		drawLine(img, bx1-dx, by1+dy, bx2-dx, by2+dy, lineWidth, c)
 	}
 }
 
@@ -252,32 +318,33 @@ func textHeight(size float64) float64 {
 	return 7 * scale
 }
 
-func drawLine(img *image.RGBA, x1, y1, x2, y2 float64, stroke int, c color.RGBA) {
+func drawLine(img *image.RGBA, x1, y1, x2, y2 float64, lineWidth int, c color.RGBA) {
+	if lineWidth < 1 {
+		lineWidth = 1
+	}
 	dx, dy := x2-x1, y2-y1
-	steps := int(math.Max(math.Abs(dx), math.Abs(dy)))
-	if steps == 0 {
-		fillCircle(img, int(math.Round(x1)), int(math.Round(y1)), stroke, c)
-		return
-	}
-	for i := 0; i <= steps; i++ {
-		t := float64(i) / float64(steps)
-		x := int(math.Round(x1 + dx*t))
-		y := int(math.Round(y1 + dy*t))
-		fillCircle(img, x, y, stroke, c)
-	}
-}
-
-func fillCircle(img *image.RGBA, cx, cy, r int, c color.RGBA) {
-	if r < 1 {
-		r = 1
-	}
-	for y := cy - r; y <= cy+r; y++ {
-		for x := cx - r; x <= cx+r; x++ {
-			if (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r {
+	half := float64(lineWidth) / 2
+	minX := int(math.Floor(math.Min(x1, x2) - half))
+	maxX := int(math.Ceil(math.Max(x1, x2) + half))
+	minY := int(math.Floor(math.Min(y1, y2) - half))
+	maxY := int(math.Ceil(math.Max(y1, y2) + half))
+	for y := minY; y <= maxY; y++ {
+		for x := minX; x <= maxX; x++ {
+			if distanceToSegment(float64(x), float64(y), x1, y1, x2, y2, dx, dy) <= half {
 				setPixel(img, x, y, c)
 			}
 		}
 	}
+}
+
+func distanceToSegment(px, py, x1, y1, x2, y2, dx, dy float64) float64 {
+	lengthSq := dx*dx + dy*dy
+	if lengthSq == 0 {
+		return math.Hypot(px-x1, py-y1)
+	}
+	t := ((px-x1)*dx + (py-y1)*dy) / lengthSq
+	t = math.Max(0, math.Min(1, t))
+	return math.Hypot(px-(x1+t*dx), py-(y1+t*dy))
 }
 
 func fillRect(img *image.RGBA, x, y, w, h int, c color.RGBA) {
